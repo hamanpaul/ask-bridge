@@ -114,6 +114,9 @@ impl Provider {
         match self {
             Provider::ChatGpt => "[data-message-author-role=\"assistant\"], .agent-turn",
             Provider::Gemini => "model-response",
+            // data-is-streaming 為 Claude assistant 回覆專屬串流標記（user turn 用
+            // [data-testid="user-message"]，無此屬性）；"false" = 已完成的 assistant 訊息，
+            // 據此鎖定「新完成的 assistant turn」，避免串流中（無此屬性或為 "true"）誤判完成。
             Provider::Claude => "div[data-is-streaming=\"false\"]",
         }
     }
@@ -124,6 +127,9 @@ impl Provider {
                 "[data-message-author-role=\"assistant\"], .agent-turn, model-response, .model-response, [data-test-id*=\"response\"], [data-testid*=\"response\"]"
             }
             Provider::Gemini => "model-response",
+            // data-is-streaming 為 Claude assistant 回覆專屬串流標記（user turn 用
+            // [data-testid="user-message"]，無此屬性）；"false" = 已完成的 assistant 訊息，
+            // 據此鎖定「新完成的 assistant turn」，避免串流中（無此屬性或為 "true"）誤判完成。
             Provider::Claude => "div[data-is-streaming=\"false\"]",
         }
     }
@@ -624,6 +630,12 @@ fn find_chrome_path() -> Result<String, String> {
     }
 }
 
+/// 9223 可連線、非本工具 background、且 PID 探測不到 owner → 必須 fail-closed
+/// （不得 spawn/reuse），避免 MCP 驅動到外部 Chrome / CDP endpoint。抽為純函數以便回歸測試。
+fn is_unknown_port_owner(reachable: bool, is_background: bool, listener_pids_empty: bool) -> bool {
+    reachable && !is_background && listener_pids_empty
+}
+
 fn start_chrome_if_needed(headless: bool, verbose: bool) -> Result<(), String> {
     let profile_path = chrome_profile_path()?;
 
@@ -648,6 +660,18 @@ fn start_chrome_if_needed(headless: bool, verbose: bool) -> Result<(), String> {
                 }
             }
             return Ok(());
+        }
+
+        // reachable 但非本工具的 background Chrome。若連監聽 PID 都辨識不出（lsof/ss
+        // 皆不可用或無輸出），owner 不明——fail-closed，不得繼續啟動或接管，避免
+        // MCP 驅動到外部 Chrome / CDP endpoint（prompt/session 信任邊界）。
+        if is_unknown_port_owner(true, false, debug_port_listener_pids().is_empty()) {
+            return Err(
+                "Port 9223 is reachable but its owner could not be determined (lsof/ss unavailable \
+                 or returned nothing). Refusing to proceed to avoid driving a foreign Chrome; \
+                 install lsof or iproute2 (ss), or free port 9223."
+                    .to_string(),
+            );
         }
 
         if verbose {
@@ -1238,6 +1262,18 @@ mod tests {
     fn accepts_claude_provider() {
         let cli = Cli::try_parse_from(["ask-bridge", "--provider", "claude", "hello"]).unwrap();
         assert_eq!(cli.provider, Some(Provider::Claude));
+    }
+
+    #[test]
+    fn unknown_port_owner_requires_fail_closed() {
+        // reachable + 非 background + PID 探測不到 → owner 不明，必須 fail-closed
+        assert!(is_unknown_port_owner(true, false, true));
+        // 有 PID（可辨識 owner）→ 非 unknown，走既有 stop/reuse 流程
+        assert!(!is_unknown_port_owner(true, false, false));
+        // 是本工具 background → 可安全 reuse，非 unknown
+        assert!(!is_unknown_port_owner(true, true, true));
+        // port 不可連線 → 沒有 listener，正常啟動，非 unknown
+        assert!(!is_unknown_port_owner(false, false, true));
     }
 
     #[test]
