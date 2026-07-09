@@ -661,11 +661,20 @@ fn must_fail_closed(reachable: bool, ask_owned: bool) -> bool {
 
 /// 監聽 9223 的行程中，是否有命令列含本工具 profile（--user-data-dir）者 = ask-bridge 擁有。
 /// PID 探測不到（lsof/ss 皆失敗）時回 false，交由 must_fail_closed 擋下。
+/// 命令列是否以 --user-data-dir 指向「完全相等」的 profile 路徑（非 substring/prefix）。
+/// 避免 `--user-data-dir=<profile>-backup` 這類 prefix 被誤判為本工具擁有的 Chrome。
+fn command_uses_profile(cmd: &str, profile_path: &str) -> bool {
+    cmd.split_whitespace().any(|tok| {
+        tok.strip_prefix("--user-data-dir=")
+            .map(|v| v.trim_matches(['"', '\'']) == profile_path)
+            .unwrap_or(false)
+    })
+}
+
 fn is_ask_owned_chrome(profile_path: &str) -> bool {
-    let profile_arg = format!("--user-data-dir={}", profile_path);
     debug_port_listener_pids().iter().any(|pid| {
         process_command(pid)
-            .map(|cmd| cmd.contains(&profile_arg))
+            .map(|cmd| command_uses_profile(&cmd, profile_path))
             .unwrap_or(false)
     })
 }
@@ -744,7 +753,7 @@ fn start_chrome_if_needed(headless: bool, verbose: bool) -> Result<(), String> {
             .arg("--window-position=-2000,-2000");
     }
 
-    let child = cmd
+    let mut child = cmd
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::null())
         .spawn()
@@ -768,8 +777,6 @@ fn start_chrome_if_needed(headless: bool, verbose: bool) -> Result<(), String> {
         }
     }
 
-    let _ = child; // Avoid unused variable warning on non-macOS platforms
-
     // Wait for Chrome to listen on port 9223
     for _ in 0..50 {
         if TcpStream::connect("127.0.0.1:9223").is_ok() {
@@ -786,6 +793,10 @@ fn start_chrome_if_needed(headless: bool, verbose: bool) -> Result<(), String> {
         thread::sleep(Duration::from_millis(100));
     }
 
+    // ownership 始終無法確認：終止剛 spawn 的 child，避免留下佔住 9223 的 Chrome
+    //（否則下次執行會因 owner 探測失敗而 fail-closed，使用者須手動清理）。
+    let _ = child.kill();
+    let _ = child.wait();
     Err(
         "Timed out waiting for ask-bridge Chrome on port 9223 (port may be held by a foreign process)."
             .to_string(),
@@ -927,17 +938,16 @@ fn process_command(pid: &str) -> Option<String> {
 }
 
 fn is_debug_chrome_background(profile_path: &str) -> bool {
-    let profile_arg = format!("--user-data-dir={}", profile_path);
-
     debug_port_listener_pids().iter().any(|pid| {
         process_command(pid)
-            .map(|cmd| cmd.contains(&profile_arg) && cmd.contains("--ask-bridge-background"))
+            .map(|cmd| {
+                command_uses_profile(&cmd, profile_path) && cmd.contains("--ask-bridge-background")
+            })
             .unwrap_or(false)
     })
 }
 
 fn close_ask_chrome_on_debug_port(profile_path: &str) -> Result<bool, String> {
-    let profile_arg = format!("--user-data-dir={}", profile_path);
     let listener_pids = debug_port_listener_pids();
     if listener_pids.is_empty() {
         return Ok(false);
@@ -947,7 +957,7 @@ fn close_ask_chrome_on_debug_port(profile_path: &str) -> Result<bool, String> {
         .into_iter()
         .filter(|pid| {
             process_command(pid)
-                .map(|cmd| cmd.contains(&profile_arg))
+                .map(|cmd| command_uses_profile(&cmd, profile_path))
                 .unwrap_or(false)
         })
         .collect();
@@ -1351,6 +1361,28 @@ mod tests {
         assert!(!Provider::Claude.owns_url("https://claude.ai.evil.com/x"));
         assert!(!Provider::ChatGpt.owns_url("https://evil.test/?next=chatgpt.com"));
         assert!(!Provider::Gemini.owns_url("https://gemini.google.com.evil.test/x"));
+    }
+
+    #[test]
+    fn command_uses_profile_requires_exact_match() {
+        let p = "/home/u/.config/ask-bridge/chrome-profile";
+        assert!(command_uses_profile(
+            "chrome --user-data-dir=/home/u/.config/ask-bridge/chrome-profile --remote-debugging-port=9223",
+            p
+        ));
+        // prefix 誤判必須排除（同前綴的 backup profile 不得算本工具擁有）
+        assert!(!command_uses_profile(
+            "chrome --user-data-dir=/home/u/.config/ask-bridge/chrome-profile-backup",
+            p
+        ));
+        assert!(!command_uses_profile(
+            "chrome --user-data-dir=/other/profile",
+            p
+        ));
+        assert!(!command_uses_profile(
+            "chrome --remote-debugging-port=9223",
+            p
+        ));
     }
 
     #[test]

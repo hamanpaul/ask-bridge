@@ -13,6 +13,7 @@
 - 分頁 ownership **三家一致**改用精確 host 比對（ChatGPT / Gemini / Claude 及其子域），取代 `url.contains` substring，避免 `https://evil.test/?x=claude.ai`、`gemini.google.com.evil.test` 之類 URL 誤判為 provider 分頁而把 prompt 送到偽站（`url_host` helper + 回歸測試）。
 - headful / login 遇到既有 background（螢幕外/隱藏）Chrome 時重啟成可見視窗（原本 `!headless` 直接 reuse，導致首次登入落在看不見的視窗）；reuse 條件改為「請求模式與既有 background 狀態相符」（`headless == is_background`）。
 - Chrome spawn 後於 startup wait loop 再次以 `is_ask_owned_chrome` 驗證 9223 owner（TOCTOU：防外部 process 在初始檢查後搶先 bind），非 own 則 fail-closed timeout。
+- owner 判定由 substring 改為**精確參數匹配**（`command_uses_profile`），避免 `--user-data-dir=<profile>-backup` 等 prefix 誤判為本工具 Chrome（`is_ask_owned_chrome` / `is_debug_chrome_background` / `close` 三處統一）；spawn 後 ownership 始終無法確認時終止剛 spawn 的 child，不留下佔住 9223 的 Chrome（idempotency）。
 
 ## [0.1.3] - 2026-07-08
 
