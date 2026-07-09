@@ -543,7 +543,7 @@ fn find_chrome_path() -> Result<String, String> {
         Err("Google Chrome was not found in standard Windows installation paths. Please install Google Chrome.".to_string())
     }
 
-    #[cfg(not(target_os = "windows"))]
+    #[cfg(target_os = "macos")]
     {
         let path = "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome";
         if std::path::Path::new(path).exists() {
@@ -551,6 +551,35 @@ fn find_chrome_path() -> Result<String, String> {
         } else {
             Err("Google Chrome not found at /Applications/Google Chrome.app".to_string())
         }
+    }
+
+    #[cfg(target_os = "linux")]
+    {
+        // 依序檢查常見的 Google Chrome 與 Chromium 安裝路徑
+        for path in [
+            "/usr/bin/google-chrome",
+            "/usr/bin/google-chrome-stable",
+            "/opt/google/chrome/chrome",
+            "/usr/bin/chromium",
+            "/usr/bin/chromium-browser",
+            "/snap/bin/chromium",
+        ] {
+            if std::path::Path::new(path).exists() {
+                return Ok(path.to_string());
+            }
+        }
+        Err(
+            "Google Chrome / Chromium was not found in standard Linux paths (e.g. /usr/bin/google-chrome, /opt/google/chrome/chrome). Please install Google Chrome or Chromium."
+                .to_string(),
+        )
+    }
+
+    #[cfg(not(any(target_os = "windows", target_os = "macos", target_os = "linux")))]
+    {
+        Err(
+            "Unsupported platform: automatic Chrome path detection is available on Windows, macOS, and Linux only."
+                .to_string(),
+        )
     }
 }
 
