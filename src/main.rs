@@ -51,7 +51,9 @@ impl Provider {
         match self {
             Provider::ChatGpt => url.contains("chatgpt.com"),
             Provider::Gemini => url.contains("gemini.google.com"),
-            Provider::Claude => url.contains("claude.ai"),
+            Provider::Claude => url_host(url)
+                .map(|h| h == "claude.ai" || h.ends_with(".claude.ai"))
+                .unwrap_or(false),
         }
     }
 
@@ -630,16 +632,58 @@ fn find_chrome_path() -> Result<String, String> {
     }
 }
 
-/// 9223 可連線、非本工具 background、且 PID 探測不到 owner → 必須 fail-closed
-/// （不得 spawn/reuse），避免 MCP 驅動到外部 Chrome / CDP endpoint。抽為純函數以便回歸測試。
-fn is_unknown_port_owner(reachable: bool, is_background: bool, listener_pids_empty: bool) -> bool {
-    reachable && !is_background && listener_pids_empty
+/// 從 URL 取出 host（小寫），無 scheme/host 時回 None。用於 provider ownership 的精確
+/// host 比對，避免 `url.contains("claude.ai")` 被 `https://evil.test/?x=claude.ai` 誤判。
+fn url_host(url: &str) -> Option<String> {
+    let after_scheme = url.split_once("://")?.1;
+    let authority = after_scheme
+        .split(['/', '?', '#'])
+        .next()
+        .unwrap_or(after_scheme);
+    let host = authority.rsplit_once('@').map(|x| x.1).unwrap_or(authority);
+    let host = host.split(':').next().unwrap_or(host);
+    if host.is_empty() {
+        None
+    } else {
+        Some(host.to_ascii_lowercase())
+    }
+}
+
+/// reachable 但非 ask-bridge 擁有的 Chrome（owner 探測不到，或屬外部 Chrome）→ 必須
+/// fail-closed，不論 headless/headful，避免 MCP 驅動到外部 Chrome / CDP endpoint。純函數以便回歸測試。
+fn must_fail_closed(reachable: bool, ask_owned: bool) -> bool {
+    reachable && !ask_owned
+}
+
+/// 監聽 9223 的行程中，是否有命令列含本工具 profile（--user-data-dir）者 = ask-bridge 擁有。
+/// PID 探測不到（lsof/ss 皆失敗）時回 false，交由 must_fail_closed 擋下。
+fn is_ask_owned_chrome(profile_path: &str) -> bool {
+    let profile_arg = format!("--user-data-dir={}", profile_path);
+    debug_port_listener_pids().iter().any(|pid| {
+        process_command(pid)
+            .map(|cmd| cmd.contains(&profile_arg))
+            .unwrap_or(false)
+    })
 }
 
 fn start_chrome_if_needed(headless: bool, verbose: bool) -> Result<(), String> {
     let profile_path = chrome_profile_path()?;
 
     if TcpStream::connect("127.0.0.1:9223").is_ok() {
+        // reachable：先確認 listener 屬於 ask-bridge profile（不論 headless/headful）。
+        // 非 ask-owned（owner 探測不到，或屬外部 Chrome）→ fail-closed，避免 login /
+        // headful 查詢時把 prompt、登入操作、分頁控制落到外部 Chrome / CDP endpoint。
+        let ask_owned = is_ask_owned_chrome(&profile_path);
+        if must_fail_closed(true, ask_owned) {
+            return Err(
+                "Port 9223 is reachable but not owned by ask-bridge (owner could not be determined, \
+                 or it belongs to a foreign Chrome). Refusing to proceed to avoid driving an external \
+                 browser; free port 9223, or install lsof / iproute2 (ss) so ownership can be verified."
+                    .to_string(),
+            );
+        }
+
+        // ask-owned：headful 或 background 皆可直接 reuse。
         if !headless || is_debug_chrome_background(&profile_path) {
             if headless {
                 // Force hide any existing background Chrome PIDs asynchronously just in case they are currently visible
@@ -662,18 +706,7 @@ fn start_chrome_if_needed(headless: bool, verbose: bool) -> Result<(), String> {
             return Ok(());
         }
 
-        // reachable 但非本工具的 background Chrome。若連監聽 PID 都辨識不出（lsof/ss
-        // 皆不可用或無輸出），owner 不明——fail-closed，不得繼續啟動或接管，避免
-        // MCP 驅動到外部 Chrome / CDP endpoint（prompt/session 信任邊界）。
-        if is_unknown_port_owner(true, false, debug_port_listener_pids().is_empty()) {
-            return Err(
-                "Port 9223 is reachable but its owner could not be determined (lsof/ss unavailable \
-                 or returned nothing). Refusing to proceed to avoid driving a foreign Chrome; \
-                 install lsof or iproute2 (ss), or free port 9223."
-                    .to_string(),
-            );
-        }
-
+        // ask-owned 但 headless 下仍可見（非 background）→ 重啟成背景。
         if verbose {
             println!(
                 "Found ask-bridge Chrome on port 9223 running visibly. Restarting in background..."
@@ -1265,15 +1298,13 @@ mod tests {
     }
 
     #[test]
-    fn unknown_port_owner_requires_fail_closed() {
-        // reachable + 非 background + PID 探測不到 → owner 不明，必須 fail-closed
-        assert!(is_unknown_port_owner(true, false, true));
-        // 有 PID（可辨識 owner）→ 非 unknown，走既有 stop/reuse 流程
-        assert!(!is_unknown_port_owner(true, false, false));
-        // 是本工具 background → 可安全 reuse，非 unknown
-        assert!(!is_unknown_port_owner(true, true, true));
-        // port 不可連線 → 沒有 listener，正常啟動，非 unknown
-        assert!(!is_unknown_port_owner(false, false, true));
+    fn non_ask_owned_reachable_port_fails_closed() {
+        // reachable + 非 ask-owned（owner 不明或外部 Chrome）→ fail-closed（headless/headful 皆是）
+        assert!(must_fail_closed(true, false));
+        // reachable + ask-owned → 可 reuse/restart，不 fail
+        assert!(!must_fail_closed(true, true));
+        // port 不可連線 → 正常啟動，不 fail
+        assert!(!must_fail_closed(false, false));
     }
 
     #[test]
@@ -1291,6 +1322,15 @@ mod tests {
             Some(Provider::Claude)
         );
         assert_eq!(Provider::from_url("https://example.com"), None);
+    }
+
+    #[test]
+    fn claude_owns_url_checks_host_not_substring() {
+        assert!(Provider::Claude.owns_url("https://claude.ai/chat/abc"));
+        assert!(Provider::Claude.owns_url("https://foo.claude.ai/x"));
+        // substring 誤判必須排除
+        assert!(!Provider::Claude.owns_url("https://evil.test/?next=claude.ai"));
+        assert!(!Provider::Claude.owns_url("https://claude.ai.evil.com/x"));
     }
 
     #[test]

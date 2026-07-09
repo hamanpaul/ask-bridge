@@ -9,7 +9,8 @@
 - **Claude 網頁版 provider 支援**：新增 `--provider claude`，可透過 claude.ai 網頁送出文字 prompt 並取回回覆。登入偵測、composer、送出／停止按鈕與回覆容器 selector 均採語意屬性（`data-testid` / `aria-label`）並經實站校正。第一版僅支援純文字 prompt，尚不支援 `--image` / `--file` 附件與 `--model` 模型切換（由 `validate_provider_feature_support` 明確擋下並回報清楚訊息）。
 
 ### 🔧 修復 (Fixed)
-- Codex 對抗審查 3 項 findings：(1) Claude `ready_check` 加入登入頁指標（`/login` 連結或 Log in／Sign in／登入 文字），避免登出／新 profile 首次 `login` 卡到 timeout；(2) Claude assistant／回覆 selector 改用 `div[data-is-streaming="false"]`（僅完成的訊息），避免串流中被誤判為完成而截斷（實測 claude 完成後容器為 `data-is-streaming="false"`）；(3) 9223 port owner 探測：Linux 加入 `ss` fallback（`lsof` 缺失時備援），並在「port reachable 但 owner 探測不到」時 **fail-closed** 報錯而非續行（避免接管外部 Chrome），抽 `is_unknown_port_owner` 純函數 + 回歸測試。
+- Codex 對抗審查 3 項 findings：(1) Claude `ready_check` 加入登入頁指標（`/login` 連結或 Log in／Sign in／登入 文字），避免登出／新 profile 首次 `login` 卡到 timeout；(2) Claude assistant／回覆 selector 改用 `div[data-is-streaming="false"]`（僅完成的訊息），避免串流中被誤判為完成而截斷（實測 claude 完成後容器為 `data-is-streaming="false"`）；(3) 9223 port owner 探測強化：Linux 加入 `ss` fallback（`lsof` 缺失時備援）；並在 reachable 但**非 ask-bridge 擁有**（owner 探測不到或屬外部 Chrome）時 **fail-closed** 報錯——涵蓋 headless 與 headful／login 路徑，非 ask-owned 一律拒絕接管（`must_fail_closed` / `is_ask_owned_chrome` + 回歸測試）。
+- Claude 分頁 ownership 由 `url.contains` substring 改為精確 host 比對（`claude.ai` 及其子域），避免 `https://evil.test/?x=claude.ai` 之類 URL 誤判為 Claude 分頁而把 prompt 送到非 Claude 站點（`url_host` helper + 回歸測試）。
 
 ## [0.1.3] - 2026-07-08
 
