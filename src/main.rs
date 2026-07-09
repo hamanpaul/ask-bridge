@@ -74,7 +74,11 @@ impl Provider {
                 }"#
             }
             Provider::Claude => {
-                r#"() => document.querySelector('[data-testid="chat-input"]') !== null"#
+                r#"() => {
+                    return document.querySelector('[data-testid="chat-input"]') !== null ||
+                           document.querySelector('a[href*="/login"]') !== null ||
+                           /Log in|Sign in|登入/.test(document.body.innerText || '');
+                }"#
             }
         }
     }
@@ -110,7 +114,7 @@ impl Provider {
         match self {
             Provider::ChatGpt => "[data-message-author-role=\"assistant\"], .agent-turn",
             Provider::Gemini => "model-response",
-            Provider::Claude => "div[data-is-streaming]",
+            Provider::Claude => "div[data-is-streaming=\"false\"]",
         }
     }
 
@@ -120,7 +124,7 @@ impl Provider {
                 "[data-message-author-role=\"assistant\"], .agent-turn, model-response, .model-response, [data-test-id*=\"response\"], [data-testid*=\"response\"]"
             }
             Provider::Gemini => "model-response",
-            Provider::Claude => "div[data-is-streaming]",
+            Provider::Claude => "div[data-is-streaming=\"false\"]",
         }
     }
 
@@ -743,19 +747,46 @@ fn debug_port_listener_pids() -> Vec<String> {
 
     #[cfg(not(target_os = "windows"))]
     {
-        let output = Command::new("lsof")
+        // lsof 為主。部分 Linux 未預裝 lsof，fallback 到 ss（iproute2，多數發行版預裝），
+        // 避免 PID 探測失敗時誤判 9223 上的 Chrome 非本工具所有而連到外部瀏覽器。
+        let lsof = Command::new("lsof")
             .args(["-tiTCP:9223", "-sTCP:LISTEN"])
             .output();
-
-        match output {
-            Ok(output) if output.status.success() => String::from_utf8_lossy(&output.stdout)
-                .lines()
-                .map(str::trim)
-                .filter(|line| !line.is_empty())
-                .map(str::to_string)
-                .collect(),
-            _ => Vec::new(),
+        if let Ok(output) = &lsof {
+            if output.status.success() {
+                let pids: Vec<String> = String::from_utf8_lossy(&output.stdout)
+                    .lines()
+                    .map(str::trim)
+                    .filter(|line| !line.is_empty())
+                    .map(str::to_string)
+                    .collect();
+                if !pids.is_empty() {
+                    return pids;
+                }
+            }
         }
+        // fallback：ss -H -tlnp 'sport = :9223'，解析 users:(("proc",pid=NNN,fd=...))
+        let ss = Command::new("ss")
+            .args(["-H", "-tlnp", "sport = :9223"])
+            .output();
+        if let Ok(output) = ss {
+            if output.status.success() {
+                let text = String::from_utf8_lossy(&output.stdout);
+                let mut pids = Vec::new();
+                for line in text.lines() {
+                    let mut rest = line;
+                    while let Some(idx) = rest.find("pid=") {
+                        rest = &rest[idx + 4..];
+                        let pid: String = rest.chars().take_while(|c| c.is_ascii_digit()).collect();
+                        if !pid.is_empty() && !pids.contains(&pid) {
+                            pids.push(pid);
+                        }
+                    }
+                }
+                return pids;
+            }
+        }
+        Vec::new()
     }
 }
 
