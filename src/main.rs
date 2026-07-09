@@ -621,19 +621,20 @@ fn find_chrome_path() -> Result<String, String> {
                 return Ok(path.to_string());
             }
         }
-        // 固定路徑找不到時搜 PATH（與 install-browser 的 command -v 偵測一致，涵蓋
-        // Nix / Linuxbrew / /usr/local/bin 等非標準安裝，避免 installer 通過但 runtime 找不到）。
-        for name in [
-            "google-chrome",
-            "google-chrome-stable",
-            "chromium",
-            "chromium-browser",
-        ] {
-            if let Ok(out) = Command::new("which").arg(name).output() {
-                if out.status.success() {
-                    let p = String::from_utf8_lossy(&out.stdout).trim().to_string();
-                    if !p.is_empty() {
-                        return Ok(p);
+        // 固定路徑找不到時掃 PATH（純 Rust std::env::split_paths，不依賴外部 which）；
+        // 涵蓋 /usr/local/bin、~/.local/bin、Nix、Linuxbrew 等非標準安裝，與 install.sh
+        // 的 command -v 偵測一致，避免 installer 通過但 runtime 找不到。
+        if let Ok(path_env) = std::env::var("PATH") {
+            for dir in std::env::split_paths(&path_env) {
+                for bin in [
+                    "google-chrome",
+                    "google-chrome-stable",
+                    "chromium",
+                    "chromium-browser",
+                ] {
+                    let candidate = dir.join(bin);
+                    if candidate.is_file() {
+                        return Ok(candidate.to_string_lossy().into_owned());
                     }
                 }
             }

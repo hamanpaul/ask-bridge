@@ -1,6 +1,6 @@
 # Ask Bridge 🦀
 
-`ask-bridge` 是以 Rust 撰寫的輕量命令列工具，可透過真實 Chrome 瀏覽器自動操作 ChatGPT 與 Gemini。它使用 Model Context Protocol MCP 與 Chrome DevTools Protocol CDP，並透過內建的 `doggy8088/mcp-cli` Rust library dependency 搭配 `chrome-devtools-mcp` 控制 Chrome、輸入 prompt、送出訊息，並將回覆輸出到終端機。未設定全域 provider 時預設使用 ChatGPT，可用 `--provider gemini`、`--provider claude` 或全域設定檔切換到 Gemini 或 Claude。
+`ask-bridge` 是以 Rust 撰寫的輕量命令列工具，可透過真實 Chrome 瀏覽器自動操作 ChatGPT、Gemini 與 Claude。它使用 Model Context Protocol MCP 與 Chrome DevTools Protocol CDP，並透過內建的 `doggy8088/mcp-cli` Rust library dependency 搭配 `chrome-devtools-mcp` 控制 Chrome、輸入 prompt、送出訊息，並將回覆輸出到終端機。未設定全域 provider 時預設使用 ChatGPT，可用 `--provider gemini`、`--provider claude` 或全域設定檔切換到 Gemini 或 Claude。
 
 ## 設計意圖
 
@@ -46,7 +46,8 @@
 執行此工具需要：
 
 1. 已安裝 `node` 與 `npx`，用於自動啟動 `chrome-devtools-mcp` server。
-2. 已安裝 Google Chrome。macOS 預設路徑通常是 `/Applications/Google Chrome.app`；Linux 會偵測 `/usr/bin/google-chrome`、`/opt/google/chrome/chrome` 等常見路徑（亦支援 Chromium）；Windows 會偵測 `Program Files` 與 `LocalAppData`。若 macOS 缺少 Chrome 且系統有 Homebrew，`make install` 會自動安裝。
+2. 已安裝 Google Chrome。macOS 預設路徑通常是 `/Applications/Google Chrome.app`；Linux 會偵測 `/usr/bin/google-chrome`、`/opt/google/chrome/chrome` 等常見路徑並掃 `PATH`（亦支援 Chromium）；Windows 會偵測 `Program Files` 與 `LocalAppData`。若 macOS 缺少 Chrome 且系統有 Homebrew，`make install` 會自動安裝。
+3. （macOS / Linux）需要 `lsof` 偵測佔用 9223 port 的行程；Linux 亦支援 `ss`（iproute2）作為備援。多數系統預裝其一，精簡容器映像可能需自行安裝，否則行程偵測／重啟邏輯可能失效。
 
 不需要安裝全域 `mcp-cli` 執行檔。Rust binary 會透過 Cargo 從 `https://github.com/doggy8088/mcp-cli` 使用 `mcp-cli` 作為 dependency。
 
