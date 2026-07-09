@@ -49,8 +49,12 @@ impl Provider {
 
     fn owns_url(self, url: &str) -> bool {
         match self {
-            Provider::ChatGpt => url.contains("chatgpt.com"),
-            Provider::Gemini => url.contains("gemini.google.com"),
+            Provider::ChatGpt => url_host(url)
+                .map(|h| h == "chatgpt.com" || h.ends_with(".chatgpt.com"))
+                .unwrap_or(false),
+            Provider::Gemini => url_host(url)
+                .map(|h| h == "gemini.google.com" || h.ends_with(".gemini.google.com"))
+                .unwrap_or(false),
             Provider::Claude => url_host(url)
                 .map(|h| h == "claude.ai" || h.ends_with(".claude.ai"))
                 .unwrap_or(false),
@@ -683,8 +687,11 @@ fn start_chrome_if_needed(headless: bool, verbose: bool) -> Result<(), String> {
             );
         }
 
-        // ask-owned：headful 或 background 皆可直接 reuse。
-        if !headless || is_debug_chrome_background(&profile_path) {
+        // ask-owned：僅當「請求模式與既有 Chrome 的 background 狀態相符」才 reuse。
+        // headful（login / --headless=false）請求遇到既有 background（螢幕外/隱藏）Chrome
+        // 時必須重啟成可見，否則登入操作會落在看不見的視窗、使用者無法完成首次登入。
+        let is_background = is_debug_chrome_background(&profile_path);
+        if headless == is_background {
             if headless {
                 // Force hide any existing background Chrome PIDs asynchronously just in case they are currently visible
                 #[cfg(target_os = "macos")]
@@ -766,15 +773,23 @@ fn start_chrome_if_needed(headless: bool, verbose: bool) -> Result<(), String> {
     // Wait for Chrome to listen on port 9223
     for _ in 0..50 {
         if TcpStream::connect("127.0.0.1:9223").is_ok() {
-            if verbose {
-                println!("Chrome started and listening on port 9223.");
+            // TOCTOU：spawn 後仍須確認 9223 由本工具持有（外部 process 可能在初始檢查
+            // 後搶先 bind）。剛啟動時 PID 可能尚未被 lsof/ss 收錄，故非 own 時不立即
+            // 返回、繼續等待；若始終非 own 則走下方 timeout（fail-closed，不接管外部 Chrome）。
+            if is_ask_owned_chrome(&profile_path) {
+                if verbose {
+                    println!("Chrome started and listening on port 9223.");
+                }
+                return Ok(());
             }
-            return Ok(());
         }
         thread::sleep(Duration::from_millis(100));
     }
 
-    Err("Timed out waiting for Chrome to start on port 9223".to_string())
+    Err(
+        "Timed out waiting for ask-bridge Chrome on port 9223 (port may be held by a foreign process)."
+            .to_string(),
+    )
 }
 
 fn debug_port_listener_pids() -> Vec<String> {
@@ -1325,12 +1340,17 @@ mod tests {
     }
 
     #[test]
-    fn claude_owns_url_checks_host_not_substring() {
+    fn provider_owns_url_checks_host_not_substring() {
+        // 正常 host（含子域）接受
         assert!(Provider::Claude.owns_url("https://claude.ai/chat/abc"));
         assert!(Provider::Claude.owns_url("https://foo.claude.ai/x"));
-        // substring 誤判必須排除
+        assert!(Provider::ChatGpt.owns_url("https://chatgpt.com/c/abc"));
+        assert!(Provider::Gemini.owns_url("https://gemini.google.com/app/x"));
+        // substring / 假子域誤判一律排除（trust boundary，三家一致）
         assert!(!Provider::Claude.owns_url("https://evil.test/?next=claude.ai"));
         assert!(!Provider::Claude.owns_url("https://claude.ai.evil.com/x"));
+        assert!(!Provider::ChatGpt.owns_url("https://evil.test/?next=chatgpt.com"));
+        assert!(!Provider::Gemini.owns_url("https://gemini.google.com.evil.test/x"));
     }
 
     #[test]

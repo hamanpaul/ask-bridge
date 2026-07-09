@@ -10,7 +10,9 @@
 
 ### 🔧 修復 (Fixed)
 - Codex 對抗審查 3 項 findings：(1) Claude `ready_check` 加入登入頁指標（`/login` 連結或 Log in／Sign in／登入 文字），避免登出／新 profile 首次 `login` 卡到 timeout；(2) Claude assistant／回覆 selector 改用 `div[data-is-streaming="false"]`（僅完成的訊息），避免串流中被誤判為完成而截斷（實測 claude 完成後容器為 `data-is-streaming="false"`）；(3) 9223 port owner 探測強化：Linux 加入 `ss` fallback（`lsof` 缺失時備援）；並在 reachable 但**非 ask-bridge 擁有**（owner 探測不到或屬外部 Chrome）時 **fail-closed** 報錯——涵蓋 headless 與 headful／login 路徑，非 ask-owned 一律拒絕接管（`must_fail_closed` / `is_ask_owned_chrome` + 回歸測試）。
-- Claude 分頁 ownership 由 `url.contains` substring 改為精確 host 比對（`claude.ai` 及其子域），避免 `https://evil.test/?x=claude.ai` 之類 URL 誤判為 Claude 分頁而把 prompt 送到非 Claude 站點（`url_host` helper + 回歸測試）。
+- 分頁 ownership **三家一致**改用精確 host 比對（ChatGPT / Gemini / Claude 及其子域），取代 `url.contains` substring，避免 `https://evil.test/?x=claude.ai`、`gemini.google.com.evil.test` 之類 URL 誤判為 provider 分頁而把 prompt 送到偽站（`url_host` helper + 回歸測試）。
+- headful / login 遇到既有 background（螢幕外/隱藏）Chrome 時重啟成可見視窗（原本 `!headless` 直接 reuse，導致首次登入落在看不見的視窗）；reuse 條件改為「請求模式與既有 background 狀態相符」（`headless == is_background`）。
+- Chrome spawn 後於 startup wait loop 再次以 `is_ask_owned_chrome` 驗證 9223 owner（TOCTOU：防外部 process 在初始檢查後搶先 bind），非 own 則 fail-closed timeout。
 
 ## [0.1.3] - 2026-07-08
 
