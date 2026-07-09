@@ -5,7 +5,7 @@
 ## [Unreleased]
 
 ### 🚀 新增 (Added)
-- **Linux 平台支援**：`find_chrome_path` 新增 Linux 分支，依序偵測 `/usr/bin/google-chrome`、`/usr/bin/google-chrome-stable`、`/opt/google/chrome/chrome` 與 Chromium 等常見路徑；視窗處理與 Windows 一致（螢幕外定位，osascript 仍為 macOS 專屬），PID 偵測／查詢／終止沿用既有 `lsof` / `ps` / `kill`（macOS/Linux 共用）。ChatGPT 與 Gemini 已於 Linux 實機端到端驗證。
+- **Linux 平台支援**：`find_chrome_path` 新增 Linux 分支，依序偵測 `/usr/bin/google-chrome`、`/usr/bin/google-chrome-stable`、`/opt/google/chrome/chrome` 與 Chromium 等常見路徑；視窗處理與 Windows 一致（螢幕外定位，osascript 仍為 macOS 專屬），PID 偵測／查詢／終止沿用既有 `lsof` / `ps` / `kill`（macOS/Linux 共用）。ChatGPT 與 Gemini 已於 Linux 實機端到端驗證；`make install` 的 `install-browser` 亦改為 OS-aware（Linux 接受 google-chrome / chromium 或給對應套件管理器安裝指引，不再因 macOS-only 檢查而卡住）。
 - **Claude 網頁版 provider 支援**：新增 `--provider claude`，可透過 claude.ai 網頁送出文字 prompt 並取回回覆。登入偵測、composer、送出／停止按鈕與回覆容器 selector 均採語意屬性（`data-testid` / `aria-label`）並經實站校正。第一版僅支援純文字 prompt，尚不支援 `--image` / `--file` 附件與 `--model` 模型切換（由 `validate_provider_feature_support` 明確擋下並回報清楚訊息）。
 
 ### 🔧 修復 (Fixed)
