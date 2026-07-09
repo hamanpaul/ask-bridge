@@ -621,8 +621,25 @@ fn find_chrome_path() -> Result<String, String> {
                 return Ok(path.to_string());
             }
         }
+        // 固定路徑找不到時搜 PATH（與 install-browser 的 command -v 偵測一致，涵蓋
+        // Nix / Linuxbrew / /usr/local/bin 等非標準安裝，避免 installer 通過但 runtime 找不到）。
+        for name in [
+            "google-chrome",
+            "google-chrome-stable",
+            "chromium",
+            "chromium-browser",
+        ] {
+            if let Ok(out) = Command::new("which").arg(name).output() {
+                if out.status.success() {
+                    let p = String::from_utf8_lossy(&out.stdout).trim().to_string();
+                    if !p.is_empty() {
+                        return Ok(p);
+                    }
+                }
+            }
+        }
         Err(
-            "Google Chrome / Chromium was not found in standard Linux paths (e.g. /usr/bin/google-chrome, /opt/google/chrome/chrome). Please install Google Chrome or Chromium."
+            "Google Chrome / Chromium was not found in standard Linux paths or on PATH. Please install Google Chrome or Chromium."
                 .to_string(),
         )
     }
@@ -664,11 +681,23 @@ fn must_fail_closed(reachable: bool, ask_owned: bool) -> bool {
 /// 命令列是否以 --user-data-dir 指向「完全相等」的 profile 路徑（非 substring/prefix）。
 /// 避免 `--user-data-dir=<profile>-backup` 這類 prefix 被誤判為本工具擁有的 Chrome。
 fn command_uses_profile(cmd: &str, profile_path: &str) -> bool {
-    cmd.split_whitespace().any(|tok| {
-        tok.strip_prefix("--user-data-dir=")
-            .map(|v| v.trim_matches(['"', '\'']) == profile_path)
-            .unwrap_or(false)
-    })
+    // 以完整 needle 比對（含可能帶空格的 profile 路徑，如 /Users/Paul Chen/...），並要求
+    // 其後為命令列結尾或引號/空白，避免 --user-data-dir=<profile>-backup 這類 prefix 誤判。
+    for needle in [
+        format!("--user-data-dir={}", profile_path),
+        format!("--user-data-dir=\"{}\"", profile_path),
+        format!("--user-data-dir='{}'", profile_path),
+    ] {
+        let mut from = 0;
+        while let Some(idx) = cmd[from..].find(&needle) {
+            let end = from + idx + needle.len();
+            match cmd[end..].chars().next() {
+                None | Some(' ') | Some('\t') | Some('\n') | Some('"') | Some('\'') => return true,
+                _ => from = end,
+            }
+        }
+    }
+    false
 }
 
 fn is_ask_owned_chrome(profile_path: &str) -> bool {
